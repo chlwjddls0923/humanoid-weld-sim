@@ -7,8 +7,10 @@
   offset/  4. signed transverse offsets (web side +, base side -), from seam/baseline runs
   axial/   5. torch-axis (CTWD) component: angle set rerun + sway z-ratio 0.25 / 1.0 for H2 @ 1.5 mm
   stance_margin/  6. station planning for the yaw +30 part: reach-margin grid, then R/H1/H2 at the chosen stance
+  figure/  abstract figure: H2 (20 ms / 1x noise) and H2 (10 ms / 0.5x noise) over 0-5 mm sway, H0/H1 from
+           results/, plus scene captures (fig_compensation.png, fig_compensation_inset.png, scene_capture.png)
 
-Usage:  python run_supplement.py [--stages seam,angle,sensor,axial,stance_margin,report] [--jobs N]
+Usage:  python run_supplement.py [--stages seam,angle,sensor,axial,stance_margin,figure,report] [--jobs N]
 Folders that already hold a summary.csv are skipped. Existing result folders are never written.
 """
 import argparse
@@ -53,6 +55,11 @@ Z_RATIOS = [0.25, 1.0]
 # experiment 6: station shifts (m) along the seam towards its far end, and the stance-error budget corners
 STANCE_SHIFTS = [0.0, 0.05, 0.10, 0.15]
 STANCE_BUDGET = (0.050, 5.0)     # radius 50 mm (disk, as sampled), +-5 deg
+# abstract figure: two H2 settings (label, folder, latency ms, noise scale)
+FIG_SWAYS = "0,0.5,1,1.5,2,3,5"
+FIG_H2 = [("터치+실시간 보상\n(지연 20 ms·잡음 0.1 mm)", "H2A_lat20ms_noise1x", 20, 1.0),
+          ("터치+실시간 보상\n(지연 10 ms·잡음 0.05 mm)", "H2B_lat10ms_noise0.5x", 10, 0.5)]
+FIG_CM = (8.0, 6.0)              # print size, cm
 
 
 def run_study(out, *args, jobs):
@@ -180,6 +187,120 @@ def stage_stance_margin(jobs):
              "--conds", "R,H1,H2", "--sways", str(TOP_SWAY), jobs=jobs))
     log_time("stance_margin/H1_sway0.3", run_study(os.path.join(base, "H1_sway0.3"), "--scene", scene, "--stance-xy", xy,
              "--conds", "H1", "--sways", "0.3", jobs=jobs))
+
+
+def stage_figure(jobs):
+    fdir = os.path.join(OUT, "figure")
+    for _, name, lat, scale in FIG_H2:
+        log_time(f"figure/{name}", run_study(os.path.join(fdir, name), "--conds", "H2", "--sways", FIG_SWAYS,
+                 "--comp-latency", str(lat), "--comp-noise-scale", str(scale), jobs=jobs))
+    render_scene_captures(fdir)
+    make_figure(fdir)
+
+
+def render_scene_captures(fdir):
+    """Torch at the seam middle, nominal station, no sway, no captions.
+    scene_capture.png 1920x1080 (poster); scene_inset.png 960x540 (inset source)."""
+    import mujoco
+    from PIL import Image
+    wm = WeldModel(os.path.join(G1, "weld_scene.xml"), Params())
+    m, d = wm.m, wm.d
+    L = np.linalg.norm(wm.seam1 - wm.seam0)
+    q = wm.q_home.copy()
+    for sp in (wm.P.seam_margin, L / 2):
+        q, _ = wm.ik(wm.nominal, wm.seam0 + wm.u_n * sp, wm.a_draw, q)
+    wm.set_state(wm.nominal, q)
+    mujoco.mj_kinematics(m, d)
+    mujoco.mj_camlight(m, d)
+    views = {"scene_capture.png": (1920, 1080, 1.15, 75, -18, [0.30, -0.17, 0.85]),   # upper body + torch + part
+             "scene_inset.png": (960, 540, 0.80, 85, -15, [0.33, -0.20, 0.76])}       # arm + torch + part
+    for name, (w, h, dist, az, el, look) in views.items():
+        r = mujoco.Renderer(m, h, w)
+        cam = mujoco.MjvCamera()
+        cam.type = mujoco.mjtCamera.mjCAMERA_FREE
+        cam.lookat[:] = look
+        cam.distance, cam.azimuth, cam.elevation = dist, az, el
+        r.update_scene(d, cam)
+        Image.fromarray(r.render()).save(os.path.join(fdir, name))
+        r.close()
+
+
+def make_figure(fdir):
+    """Success rate (1.0 mm tolerance) vs sway: H0, H1 (results/ + angle/ for the 1.5 mm point),
+    H2 at two sensor settings. 8 x 6 cm, 300 dpi; legend below the axes so it never covers a line."""
+    plt = setup_plt()
+    import matplotlib.image as mpimg
+    from matplotlib.offsetbox import OffsetImage, AnnotationBbox
+    tol = 1.0
+    v2 = load(os.path.join(HERE, "results", "summary.csv"))
+    ang = load(os.path.join(OUT, "angle", "summary.csv"))      # same seed/settings; adds the 1.5 mm point
+    series = []
+    for cond, label, color, marker, ls in [("H0", "보정 없음", "#dc2626", "x", "-"),
+                                           ("H1", "용접 전 터치 보정", "#2563eb", "o", "-")]:
+        pts = {r["sway_mm"]: r[f"success_{tol}mm_pct"] for r in v2 if r["cond"] == cond}
+        for r in ang:
+            if r["cond"] == cond and r["sway_mm"] not in pts:
+                pts[r["sway_mm"]] = r[f"success_{tol}mm_pct"]
+        series.append((label, sorted(pts), [pts[k] for k in sorted(pts)], color, marker, ls))
+    for (label, name, _, _), color, marker, ls in zip(FIG_H2, ["#16a34a", "#7c3aed"], ["^", "s"], ["-", "--"]):
+        rows = sorted((r for r in load(os.path.join(fdir, name, "summary.csv")) if r["cond"] == "H2"), key=lambda r: r["sway_mm"])
+        series.append((label, [r["sway_mm"] for r in rows], [r[f"success_{tol}mm_pct"] for r in rows], color, marker, ls))
+    with open(os.path.join(fdir, "fig_data.csv"), "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["series", "sway_mm", f"success_{tol}mm_pct"])
+        for label, xs, ys, *_ in series:
+            for x, y in zip(xs, ys):
+                w.writerow([label.replace("\n", " "), f"{x:g}", f"{y:.1f}"])
+
+    # the narrowest Korean sans available: the full legend labels must fit in one 8 cm column at 11 pt
+    from matplotlib import font_manager
+    fams = [n for n in ["Apple SD Gothic Neo", "Noto Sans CJK KR", "NanumGothic", "AppleGothic", "Malgun Gothic"]
+            if any(n == f.name for f in font_manager.fontManager.ttflist)]
+    fam = fams[0] if fams else plt.rcParams["font.family"]
+
+    def draw(inset_path=None, out="fig_compensation.png"):
+        with plt.rc_context({"font.family": fam, "axes.unicode_minus": False}):
+            fig = plt.figure(figsize=(FIG_CM[0] / 2.54, FIG_CM[1] / 2.54), dpi=300, layout="constrained")
+            fig.get_layout_engine().set(w_pad=0.01, h_pad=0.01, hspace=0, wspace=0)
+            ax = fig.add_subplot()
+            handles = []
+            for label, xs, ys, color, marker, ls in series:
+                handles += ax.plot(xs, ys, marker=marker, ms=3.5, lw=1.2, color=color, ls=ls,
+                                   label=label.replace("\n", " "), clip_on=False)
+            ax.axhline(TARGET, color="k", lw=0.6, ls=":")
+            ax.axvline(TOP_SWAY, color="#6b7280", lw=0.6, ls=":")
+            ax.text(TOP_SWAY + 0.08, 50, "실측 수준", fontsize=8, color="#374151", rotation=90, va="center", ha="left")
+            ax.text(3.4, TARGET - 3, "95%", fontsize=7, color="k", ha="right", va="top")
+            ax.set_xlabel("몸통 흔들림 최대 변위 (mm)", fontsize=12, labelpad=1.0)
+            ax.set_ylabel("용접 성공률 (%)", fontsize=12)
+            ax.yaxis.set_label_coords(-0.135, 0.44)       # label is longer than the axes: let it hang down, not over the top
+            ax.set_xlim(-0.1, 5.1)
+            ax.set_ylim(-3, 103)
+            ax.set_xticks([0, 1, 2, 3, 4, 5])
+            ax.set_yticks([0, 25, 50, 75, 100])
+            ax.tick_params(labelsize=9, length=2.5, pad=1.0)
+            ax.grid(alpha=0.25, lw=0.4)
+            for sp in ("top", "right"):
+                ax.spines[sp].set_visible(False)
+            # single-line labels if they fit the page width at 11 pt, else two-line labels (taller legend)
+            r = fig.canvas.get_renderer()
+            widest = max(fig.text(0, 0, h.get_label(), fontsize=11).get_window_extent(r).width for h in handles) / fig.dpi * 2.54
+            for t in list(fig.texts):
+                t.remove()
+            labels = [h.get_label() for h in handles] if widest + 0.45 <= FIG_CM[0] - 0.3 else \
+                     [lab for lab, *_ in series]
+            fig.legend(handles, labels, loc="outside lower center", ncol=1, fontsize=11, frameon=False,
+                       handlelength=0.8, handletextpad=0.25, labelspacing=0.12, borderaxespad=0.05, borderpad=0.0)
+            if inset_path:
+                img = mpimg.imread(inset_path)
+                box = AnnotationBbox(OffsetImage(img, zoom=0.05), (5.05, 102), xycoords="data", box_alignment=(1.0, 1.0),
+                                     frameon=True, pad=0.12, bboxprops=dict(edgecolor="#6b7280", lw=0.5))
+                ax.add_artist(box)
+            fig.savefig(os.path.join(fdir, out), dpi=300)
+            plt.close(fig)
+
+    draw()
+    draw(os.path.join(fdir, "scene_inset.png"), "fig_compensation_inset.png")
 
 
 # ------------------------------------------------------------------ report
@@ -364,6 +485,21 @@ def report():
             md.append(f"| {cond} | {sw:g} | " + " | ".join(cells) + " |")
         md.append(f"\n계획 후 기준 대비 성공률 최대 |차이|: {worst:.1f}%p")
 
+    # ---- abstract figure data
+    fdir = os.path.join(OUT, "figure")
+    if all(os.path.exists(os.path.join(fdir, n, "summary.csv")) for _, n, _, _ in FIG_H2):
+        md.append("\n## 그림 (초록 본문용, 허용 오차 1.0 mm)\n")
+        sw = [float(x) for x in FIG_SWAYS.split(",")]
+        md.append("| 조건 | " + " | ".join(f"{x:g} mm" for x in sw) + " |")
+        md.append("|---|" + "---|" * len(sw))
+        v2 = load(os.path.join(HERE, "results", "summary.csv")) + load(os.path.join(OUT, "angle", "summary.csv"))
+        for cond, label in [("H0", "보정 없음 (results/ + angle/@1.5)"), ("H1", "용접 전 터치 보정 (results/ + angle/@1.5)")]:
+            md.append(f"| {label} | " + " | ".join(f"{row(v2, cond, x)['success_1.0mm_pct']:.1f}" if row(v2, cond, x) else "–" for x in sw) + " |")
+        for label, name, lat, scale in FIG_H2:
+            rows = load(os.path.join(fdir, name, "summary.csv"))
+            feas.append((f"figure/{name}", rows))
+            md.append(f"| {label.replace(chr(10), ' ')} | " + " | ".join(pct_ci(row(rows, 'H2', x), 1.0) if row(rows, "H2", x) else "–" for x in sw) + " |")
+
     # ---- totals
     t = json.load(open(os.path.join(OUT, "timing.json")))
     n_total = sum(int(r["n"]) for _, rows in feas for r in rows)
@@ -379,7 +515,7 @@ def report():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--stages", default="seam,angle,sensor,axial,stance_margin,report")
+    ap.add_argument("--stages", default="seam,angle,sensor,axial,stance_margin,figure,report")
     ap.add_argument("--jobs", type=int, default=os.cpu_count())
     a = ap.parse_args()
     os.makedirs(OUT, exist_ok=True)
@@ -394,6 +530,8 @@ def main():
         stage_axial(a.jobs)
     if "stance_margin" in st:
         stage_stance_margin(a.jobs)
+    if "figure" in st:
+        stage_figure(a.jobs)
     if "report" in st:
         report()
 

@@ -19,5 +19,7 @@
  "axial/zratio_0.25": 7.2,
  "axial/zratio_1": 7.3,
  "stance_margin/sway1.5": 19.9,
- "stance_margin/H1_sway0.3": 7.0
+ "stance_margin/H1_sway0.3": 7.0,
+ "figure/H2A_lat20ms_noise1x": 38.3,
+ "figure/H2B_lat10ms_noise0.5x": 37.8
 }
