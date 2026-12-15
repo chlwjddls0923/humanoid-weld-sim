@@ -42,6 +42,7 @@ python make_video.py                                  #    데모 영상 results
 | `results_rot0/` | 같은 코드에서 회전 흔들림만 끈 비교 |
 | `results_v1_translation_only/` | v1 결과 보존용 (병진만, 2점 터치, 백색 추정 잡음) |
 | `results_validation/` | 검증·최종·초록 보완 실험 결과와 정리 문서 |
+| `archive/early/` | 저장소를 만들기 전(10-27) 첫 실현 가능성 점검 `feasibility.py`, 작업대 배치 탐색 `placement_search.py`, 장면 캡처. 옛 폴더 구조(`menagerie/` 기준 경로)라 그대로는 돌아가지 않으며 보관용 |
 
 ## 조건
 
@@ -117,5 +118,6 @@ python make_video.py                                  #    데모 영상 results
 ## 이 결과를 만든 환경
 
 macOS(Apple Silicon, Python 3.14, `pip install mujoco` → MuJoCo 3.17.0, numpy 2.5)에서 10코어로 계산했습니다.
+장면 파일(`g1_weld.xml`, `weld_scene*.xml`)은 mujoco_menagerie 커밋 `f3b6013`에서 `build_scene.py`로 다시 만들어 원래 파일과 같은 것을 확인했습니다(12-16).
 같은 seed(2026)면 같은 플랫폼에서는 수치가 완전히 같고, 다른 플랫폼에서는 부동소수점 차이로 소수점 아래가 미세하게 다를 수 있습니다.
 전체 실행량(v2 + 검증 + 최종)은 98,800회 용접, 약 26분입니다.
